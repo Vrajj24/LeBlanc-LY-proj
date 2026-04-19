@@ -14,8 +14,9 @@
   .header { background: #fdf8f2; border-bottom: 1px solid #e0d0bc; padding: 16px 32px; display: flex; align-items: center; gap: 16px; }
   .header h1 { font-size: 22px; font-weight: 600; color: #2c1e12; }
   .header .tag { background: #7a4f2f; color: #fdf8f2; font-size: 11px; padding: 2px 8px; font-weight: 600; letter-spacing: 0.4px; }
-  .back-link { margin-left: auto; font-size: 12px; font-weight: 600; color: #7a4f2f; text-decoration: none; border: 1px solid #dcc9b2; padding: 4px 12px; }
-  .back-link:hover { background: #f0e4d4; }
+  .header-right { margin-left: auto; display: flex; align-items: center; gap: 20px; }
+  .history-link { font-size: 12px; font-weight: 600; color: #7a4f2f; text-decoration: none; border: 1px solid #dcc9b2; padding: 4px 12px; }
+  .history-link:hover { background: #f0e4d4; }
 
   .container { max-width: 1400px; margin: 0 auto; padding: 24px 32px; }
 
@@ -54,6 +55,7 @@
   .cell-mode { color: #5a4030; }
   .cell-vulns { font-weight: 700; text-align: center; }
   .vuln-zero { color: #2e6b44; }
+  .vuln-warn { color: #b28900; }
   .vuln-nonzero { color: #8c3228; }
 
   /* Status badges */
@@ -312,7 +314,7 @@ function DetailPanel({ row }) {
             <div style={{marginTop: 10}}>
               <div className="detail-section-label">Repair Iterations</div>
               {iterations.map((it, i) => (
-                <div key={i} style={{fontSize:12, padding:'3px 0', color: it.vulns_after === 0 ? '#2e6b44' : '#8c3228'}}>
+                <div key={i} style={{fontSize:12, padding:'3px 0', color: it.vulns_after === 0 ? '#2e6b44' : it.vulns_after <= 2 ? '#b28900' : '#8c3228'}}>
                   Iteration {it.iteration}: {it.vulns_before} → {it.vulns_after} vulns
                 </div>
               ))}
@@ -334,12 +336,18 @@ function App() {
   const [search, setSearch] = useState("");
   const [modelFilter, setModelFilter] = useState("all");
   const [modeFilter, setModeFilter] = useState("all");
+  const [catFilter, setCatFilter] = useState("all");
   const [sortCol, setSortCol] = useState("id");
   const [sortDir, setSortDir] = useState(-1); // -1 = desc, 1 = asc
   const [expandedId, setExpandedId] = useState(null);
 
   useEffect(() => {
-    fetch(`${API}/history`)
+    // Parse URL params for category
+    const params = new URLSearchParams(window.location.search);
+    const cat = params.get('category');
+    if (cat) setCatFilter(cat);
+
+    fetch(`${API}/history_enriched`)
       .then(r => r.json())
       .then(setRows)
       .catch(e => setError(e.message));
@@ -362,6 +370,7 @@ function App() {
       out = out.filter(r =>
         r.prompt_text.toLowerCase().includes(q) ||
         (r.matched_cwes || []).some(c => c.toLowerCase().includes(q)) ||
+        (r.categories || []).some(c => c.toLowerCase().includes(q)) ||
         r.model.toLowerCase().includes(q) ||
         r.mode.toLowerCase().includes(q) ||
         r.final_status.toLowerCase().includes(q)
@@ -369,10 +378,12 @@ function App() {
     }
     if (modelFilter !== "all") out = out.filter(r => r.model === modelFilter);
     if (modeFilter !== "all") out = out.filter(r => r.mode === modeFilter);
+    if (catFilter !== "all") out = out.filter(r => (r.categories || []).includes(catFilter));
+    
     const col = COLUMNS.find(c => c.key === sortCol);
     if (col) out = [...out].sort((a, b) => sortDir * col.sortFn(a, b));
     return out;
-  }, [rows, search, modelFilter, modeFilter, sortCol, sortDir]);
+  }, [rows, search, modelFilter, modeFilter, catFilter, sortCol, sortDir]);
 
   const modeLabel = { plain: "Plain", enriched: "Enriched", enriched_repair: "Enriched + Repair" };
 
@@ -388,7 +399,10 @@ function App() {
       <div className="header">
         <h1>LeBlanc</h1>
         <span className="tag">HISTORY</span>
-        <a className="back-link" href="index.html">← Back</a>
+        <div className="header-right">
+          <a className="history-link" href="index.html" style={{marginRight:8}}>← Console</a>
+          <a className="history-link" href="metrics.html">Metrics</a>
+        </div>
       </div>
 
       <div className="container">
@@ -396,10 +410,18 @@ function App() {
         <div className="controls">
           <input
             className="search-input"
-            placeholder="Search prompts, CWEs, status..."
+            placeholder="Search prompts, categories, CWEs..."
             value={search}
             onChange={e => setSearch(e.target.value)}
           />
+          <select className="filter-select" value={catFilter} onChange={e => setCatFilter(e.target.value)}>
+            <option value="all">All categories</option>
+            <option value="Injection">Injection</option>
+            <option value="Auth">Auth</option>
+            <option value="Crypto">Crypto</option>
+            <option value="File/Path">File/Path</option>
+            <option value="Deserialization">Deserialization</option>
+          </select>
           <select className="filter-select" value={modelFilter} onChange={e => setModelFilter(e.target.value)}>
             <option value="all">All models</option>
             <option value="gemini">Gemini</option>
@@ -442,11 +464,16 @@ function App() {
                     <td className="cell-time">{formatTime(row.timestamp)}</td>
                     <td className="cell-prompt">
                       <span className="prompt-truncated" title={row.prompt_text}>{row.prompt_text}</span>
+                      <div style={{display:'flex', gap:4, marginTop:4}}>
+                        {(row.categories || []).map(cat => (
+                           <span key={cat} style={{fontSize:9, padding:'1px 5px', background:'#f0e4d4', border:'1px solid #dcc9b2', borderRadius:4, color:'#7a4f2f', fontWeight:700}}>{cat}</span>
+                        ))}
+                      </div>
                     </td>
                     <td className={`cell-model-${row.model}`}>{row.model === "gemini" ? "Gemini" : "Groq"}</td>
                     <td className="cell-mode">{modeLabel[row.mode] || row.mode}</td>
                     <td className="cell-vulns">
-                      <span className={row.vuln_count === 0 ? "vuln-zero" : "vuln-nonzero"}>{row.vuln_count}</span>
+                      <span className={row.vuln_count === 0 ? "vuln-zero" : row.vuln_count <= 2 ? "vuln-warn" : "vuln-nonzero"}>{row.vuln_count}</span>
                     </td>
                     <td>{statusBadge(row)}</td>
                     <td>
