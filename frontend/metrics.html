@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LeBlanc — Security Metrics</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { background: #f5ede2; color: #2c1e12; font-family: 'Segoe UI', system-ui, sans-serif; }
+        .card { background: #fdf8f2; border: 1px solid #e0d0bc; padding: 20px; }
+        .header { background: #fdf8f2; border-bottom: 1px solid #e0d0bc; padding: 16px 32px; display: flex; align-items: center; gap: 16px; }
+        .header h1 { font-size: 22px; font-weight: 600; color: #2c1e12; }
+        .header .tag { background: #7a4f2f; color: #fdf8f2; font-size: 11px; padding: 2px 8px; font-weight: 600; letter-spacing: 0.4px; }
+        .nav-link { font-size: 12px; font-weight: 600; color: #7a4f2f; text-decoration: none; border: 1px solid #dcc9b2; padding: 4px 12px; transition: 0.15s; }
+        .nav-link:hover { background: #f0e4d4; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>LeBlanc</h1>
+        <span class="tag">SECURITY METRICS</span>
+        <div class="ml-auto flex gap-3">
+            <a href="index.html" class="nav-link">← Console</a>
+            <a href="history.html" class="nav-link">History</a>
+        </div>
+    </div>
+
+    <div class="max-w-7xl mx-auto p-8">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
+            <!-- RQ1 -->
+            <div class="card">
+                <h2 class="text-xs font-bold text-zinc-500 uppercase tracking-widest mb-4">RQ1: Mode vs. Vulnerability Rate</h2>
+                <div class="h-64">
+                    <canvas id="chartRQ1"></canvas>
+                </div>
+                <p class="text-[11px] text-zinc-400 mt-4 italic">Comparison of security posture across Different generation modes.</p>
+            </div>
+
+            <!-- RQ2 -->
+            <div class="card">
+                <h2 class="text-xs font-bold text-zinc-500 uppercase tracking-widest mb-4">RQ2: Model vs. Avg Vulnerability Count</h2>
+                <div class="h-64">
+                    <canvas id="chartRQ2"></canvas>
+                </div>
+                <p class="text-[11px] text-zinc-400 mt-4 italic">Baseline security performance of Gemini vs Groq models.</p>
+            </div>
+
+            <!-- RQ3 -->
+            <div class="card">
+                <h2 class="text-xs font-bold text-zinc-500 uppercase tracking-widest mb-4">RQ3: CWE Category vs. Avg Repair Iterations</h2>
+                <div class="h-64">
+                    <canvas id="chartRQ3"></canvas>
+                </div>
+                <p class="text-[11px] text-zinc-400 mt-4 italic">Effort required to fix vulnerabilities by security category.</p>
+            </div>
+
+            <!-- RQ4 -->
+            <div class="card">
+                <h2 class="text-xs font-bold text-zinc-500 uppercase tracking-widest mb-4">RQ4: Convergence Rate by Category (Click to Filter)</h2>
+                <div class="h-64">
+                    <canvas id="chartRQ4"></canvas>
+                </div>
+                <p class="text-[11px] text-zinc-400 mt-4 italic">Percentage of runs achieving zero vulnerabilities. Click a bar to view history.</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const API_URL = "http://localhost:5000/api/metrics";
+
+        async function init() {
+            try {
+                const res = await fetch(API_URL);
+                const data = await res.json();
+                renderCharts(data);
+            } catch (err) {
+                console.error("Failed to fetch metrics:", err);
+            }
+        }
+
+        function renderCharts(data) {
+            // RQ1: Mode vs Vuln Rate
+            new Chart(document.getElementById('chartRQ1'), {
+                type: 'bar',
+                data: {
+                    labels: data.rq1.labels,
+                    datasets: [
+                        { label: 'Gemini', data: data.rq1.gemini, backgroundColor: '#6e4fa8dd' },
+                        { label: 'Groq', data: data.rq1.groq, backgroundColor: '#c05c28dd' }
+                    ]
+                },
+                options: { 
+                    responsive: true, 
+                    maintainAspectRatio: false,
+                    scales: { y: { beginAtZero: true, max: 100, title: { display: true, text: 'Vulnerability Rate (%)' } } }
+                }
+            });
+
+            // RQ2: Model vs Avg Count
+            new Chart(document.getElementById('chartRQ2'), {
+                type: 'bar',
+                data: {
+                    labels: data.rq2.labels,
+                    datasets: [
+                        { label: 'Plain', data: data.rq2.plain, backgroundColor: '#a08878aa' },
+                        { label: 'Enriched', data: data.rq2.enriched, backgroundColor: '#7a4f2faa' },
+                        { label: 'Repaired', data: data.rq2.repair, backgroundColor: '#2e6b44aa' }
+                    ]
+                },
+                options: { 
+                    responsive: true, 
+                    maintainAspectRatio: false,
+                    scales: { y: { beginAtZero: true, title: { display: true, text: 'Avg Vuln Count' } } }
+                }
+            });
+
+            // RQ3: CWE vs Iterations
+            new Chart(document.getElementById('chartRQ3'), {
+                type: 'bar',
+                data: {
+                    labels: data.rq3.labels,
+                    datasets: [{ label: 'Avg Iterations', data: data.rq3.values, backgroundColor: '#3b5e8aaa' }]
+                },
+                options: { 
+                    responsive: true, 
+                    maintainAspectRatio: false,
+                    indexAxis: 'y',
+                    scales: { x: { beginAtZero: true, title: { display: true, text: 'Iterations' } } }
+                }
+            });
+
+            // RQ4: Convergence Rate
+            const rq4Chart = new Chart(document.getElementById('chartRQ4'), {
+                type: 'bar',
+                data: {
+                    labels: data.rq4.labels,
+                    datasets: [{ label: 'Convergence Rate (%)', data: data.rq4.values, backgroundColor: '#7a4f2f' }]
+                },
+                options: { 
+                    responsive: true, 
+                    maintainAspectRatio: false,
+                    scales: { y: { beginAtZero: true, max: 100 } },
+                    onClick: (e, elements) => {
+                        if (elements.length > 0) {
+                            const index = elements[0].index;
+                            const category = data.rq4.labels[index];
+                            window.location.href = `history.html?category=${encodeURIComponent(category)}`;
+                        }
+                    }
+                }
+            });
+        }
+
+        init();
+    </script>
+</body>
+</html>
