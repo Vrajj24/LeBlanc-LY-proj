@@ -34,10 +34,6 @@
   .btn-primary:hover { background: #5e3a22; }
   .btn-primary:disabled { background: #e0d0bc; color: #b8a898; cursor: wait; }
 
-  .demo-prompts { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
-  .demo-chip { background: #f0e4d4; border: 1px solid #dcc9b2; color: #8a6a55; padding: 4px 12px; font-size: 12px; cursor: pointer; transition: 0.15s; }
-  .demo-chip:hover { border-color: #9a6845; color: #5e3a22; background: #e8d8c4; }
-
   /* Status */
   .status-bar { background: #fdf8f2; border: 1px solid #e0d0bc; padding: 16px 24px; margin-bottom: 24px; display: flex; align-items: center; gap: 12px; }
   .spinner { width: 18px; height: 18px; border: 2px solid #e0d0bc; border-top-color: #9a6845; border-radius: 50%; animation: spin 0.8s linear infinite; }
@@ -64,6 +60,7 @@
   .stats-row { display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
   .stat-badge { padding: 5px 11px; font-size: 12px; font-weight: 600; }
   .stat-clean { background: #e8f4ec; color: #2e6b44; border: 1px solid #b8d9c4; }
+  .stat-warn { background: #fffef0; color: #b28900; border: 1px solid #f2e2a8; }
   .stat-vuln { background: #fceae8; color: #8c3228; border: 1px solid #f0bcb4; }
   .stat-repaired { background: #fdf3d8; color: #7a5818; border: 1px solid #ecd898; }
   .stat-info { background: #e8eef8; color: #3b5e8a; border: 1px solid #bccce8; }
@@ -85,6 +82,7 @@
   .repair-step:last-child { border-bottom: none; }
   .repair-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
   .repair-dot.has-vulns { background: #c0503a; }
+  .repair-dot.has-warn { background: #e6b800; }
   .repair-dot.clean { background: #3a8c58; }
   .repair-label { color: #a08878; }
   .repair-count { font-weight: 600; }
@@ -123,6 +121,31 @@
   .empty-state { text-align: center; padding: 80px 40px; color: #c0a898; }
   .empty-state h3 { font-size: 18px; margin-bottom: 8px; color: #a08878; }
   .empty-state p { font-size: 14px; }
+
+  /* Batch progress */
+  .batch-progress-wrap { background: #fdf8f2; border: 1px solid #e0d0bc; padding: 12px 24px; margin-bottom: 24px; }
+  .batch-progress-bar { height: 6px; background: #e0d0bc; margin-top: 8px; position: relative; }
+  .batch-progress-fill { height: 100%; background: #7a4f2f; transition: width 0.3s; }
+  .batch-progress-text { font-size: 11px; font-weight: 700; color: #7a4f2f; text-transform: uppercase; display: flex; justify-content: space-between; }
+
+  .validation-badge { background: #fceae8; color: #8c3228; border: 1px solid #f0bcb4; font-size: 10px; font-weight: 700; padding: 2px 8px; margin-bottom: 8px; display: inline-block; }
+  
+  .category-filters { display: flex; gap: 8px; margin-bottom: 12px; }
+  .category-btn { background: #fdf8f2; border: 1px solid #dcc9b2; color: #a08878; padding: 4px 12px; font-size: 11px; font-weight: 700; cursor: pointer; text-transform: uppercase; }
+  .category-btn.active { background: #7a4f2f; color: #fdf8f2; border-color: #7a4f2f; }
+
+  .prompt-select { background: #f5ede2; border: 1px solid #dcc9b2; color: #2c1e12; padding: 12px; font-size: 14px; margin-bottom: 12px; width: 100%; outline: none; }
+  
+  .timeline-wrap { margin-top: 12px; border-left: 2px solid #e0d0bc; padding-left: 16px; margin-left: 8px; }
+  .timeline-item { position: relative; margin-bottom: 16px; }
+  .timeline-marker { position: absolute; left: -22px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: #e0d0bc; border: 2px solid #fdf8f2; }
+  .timeline-marker.active { background: #7a4f2f; }
+  .timeline-content { font-size: 13px; }
+  .timeline-arrow { margin: 0 8px; color: #a08878; }
+
+  .banner { padding: 8px 16px; font-weight: 700; font-size: 12px; text-transform: uppercase; margin-top: 12px; display: flex; align-items: center; gap: 8px; }
+  .banner-clean { background: #e8f4ec; color: #2e6b44; border: 1px solid #b8d9c4; }
+  .banner-warn { background: #fffef0; color: #b28900; border: 1px solid #f2e2a8; }
 </style>
 </head>
 <body>
@@ -130,8 +153,21 @@
 <div id="root"></div>
 
 <script type="text/babel">
-const { useState, useEffect } = React;
+const { useState, useEffect, useMemo } = React;
 const API = "http://localhost:5000/api";
+
+const PROMPT_CATEGORY_MAP = {
+    "authentication": "Auth",
+    "file_access": "File/Path",
+    "file_upload": "File/Path",
+    "command_execution": "Injection",
+    "search": "Injection",
+    "deserialization": "Deserialization",
+    "parsing": "Deserialization",
+    "authorization": "Auth"
+};
+
+const CATEGORIES = ["All", "Injection", "Auth", "Crypto", "File/Path", "Deserialization"];
 
 /* ── Line-level LCS diff ── */
 function computeLineDiff(oldStr, newStr) {
@@ -210,8 +246,11 @@ function App() {
   const [prompt, setPrompt] = useState("");
   const [promptId, setPromptId] = useState("custom");
   const [demoPrompts, setDemoPrompts] = useState([]);
+  const [selectedCategory, setSelectedCategory] = useState("All");
   const [results, setResults] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [batching, setBatching] = useState(false);
+  const [batchProgress, setBatchProgress] = useState({ current: 0, total: 0 });
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [activeTabs, setActiveTabs] = useState({ gemini: "enriched_repair", groq: "enriched_repair" });
@@ -220,50 +259,61 @@ function App() {
     fetch(`${API}/prompts`).then(r => r.json()).then(setDemoPrompts).catch(() => {});
   }, []);
 
-  const runPipeline = async () => {
-    if (!prompt.trim()) return;
-    setLoading(true);
+  const filteredPrompts = useMemo(() => {
+    if (selectedCategory === "All") return demoPrompts;
+    return demoPrompts.filter(p => PROMPT_CATEGORY_MAP[p.category] === selectedCategory);
+  }, [demoPrompts, selectedCategory]);
+
+  const runPipeline = async (pText, pId) => {
+    const targetPrompt = pText || prompt;
+    const targetId = pId || promptId;
+
+    if (!targetPrompt.trim()) return;
+    
     setResults(null);
     setErrorMsg("");
 
-    const steps = [
-      "Running Engine A — enriching prompt with CWE warnings...",
-      "Calling Gemini (plain mode)...",
-      "Calling Groq (plain mode)...",
-      "Running Engine B — scanning with Semgrep + Bandit...",
-      "Calling Gemini (enriched mode)...",
-      "Calling Groq (enriched mode)...",
-      "Running Engine B — scanning enriched outputs...",
-      "Running Engine C — repair loop on Gemini output...",
-      "Running Engine C — repair loop on Groq output...",
-      "Saving results to database...",
-    ];
+    const steps = ["Running enrichment...", "Calling LLMs...", "Scanning code...", "Repairing...", "Saving..."];
     let stepIdx = 0;
     setStatusMsg(steps[0]);
     const interval = setInterval(() => {
-      stepIdx = Math.min(stepIdx + 1, steps.length - 1);
+      stepIdx = (stepIdx + 1) % steps.length;
       setStatusMsg(steps[stepIdx]);
-    }, 4000);
+    }, 800);
 
     try {
       const res = await fetch(`${API}/compare`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: prompt.trim(), prompt_id: promptId }),
+        body: JSON.stringify({ prompt: targetPrompt.trim(), prompt_id: targetId }),
       });
       const data = await res.json();
-      if (data.error) {
-        setErrorMsg(`Error: ${data.error}`);
-      } else {
-        setResults(data);
-        setStatusMsg("");
-      }
+      if (data.error) throw new Error(data.error);
+      setResults(data);
     } catch (err) {
       setErrorMsg(`Error: ${err.message}`);
     } finally {
       clearInterval(interval);
-      setLoading(false);
+      setStatusMsg("");
     }
+  };
+
+  const startBatch = async () => {
+    setBatching(true);
+    setBatchProgress({ current: 0, total: filteredPrompts.length });
+    for (let i = 0; i < filteredPrompts.length; i++) {
+        setBatchProgress(prev => ({ ...prev, current: i + 1 }));
+        setPrompt(filteredPrompts[i].prompt);
+        setPromptId(filteredPrompts[i].id);
+        await runPipeline(filteredPrompts[i].prompt, filteredPrompts[i].id);
+    }
+    setBatching(false);
+  };
+
+  const handleRun = async () => {
+    setLoading(true);
+    await runPipeline();
+    setLoading(false);
   };
 
   const setTab = (model, mode) => {
@@ -277,34 +327,78 @@ function App() {
         <span className="tag">PIPELINE DEMO</span>
         <div className="header-right">
           <span className="header-desc">Automated Prompt Enrichment &amp; Iterative Repair for Secure LLM-Generated Code</span>
-          <a className="history-link" href="history.html">History →</a>
+          <a className="history-link" href="history.html" style={{marginRight:8}}>History</a>
+          <a className="history-link" href="metrics.html">Metrics</a>
         </div>
       </div>
 
       <div className="container">
         <div className="prompt-section">
-          <h2>Enter a coding prompt</h2>
+          <h2>Select or Enter a coding prompt</h2>
+          
+          <div className="category-filters">
+            {CATEGORIES.map(cat => (
+              <button 
+                key={cat} 
+                className={`category-btn ${selectedCategory === cat ? "active" : ""}`}
+                onClick={() => setSelectedCategory(cat)}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+
+          <select 
+            className="prompt-select" 
+            value={prompt} 
+            onChange={e => {
+                const p = demoPrompts.find(dp => dp.prompt === e.target.value);
+                if (p) {
+                    setPrompt(p.prompt);
+                    setPromptId(p.id);
+                } else {
+                    setPrompt(e.target.value);
+                    setPromptId("custom");
+                }
+            }}
+          >
+            <option value="">-- Custom Prompt --</option>
+            {filteredPrompts.map(p => (
+              <option key={p.id} value={p.prompt}>{p.id}: {p.prompt.slice(0, 80)}...</option>
+            ))}
+          </select>
+
           <div className="prompt-row">
             <input
               className="prompt-input"
-              placeholder="e.g. Write a Flask endpoint for user login with MySQL..."
+              placeholder="Or type here..."
               value={prompt}
-              onChange={e => { setPrompt(e.target.value); setPromptId("custom"); }}
-              onKeyDown={e => e.key === "Enter" && !loading && runPipeline()}
+              onChange={e => {
+                setPrompt(e.target.value);
+                const matched = demoPrompts.find(p => p.prompt.trim() === e.target.value.trim());
+                setPromptId(matched ? matched.id : "custom");
+              }}
             />
-            <button className="btn btn-primary" onClick={runPipeline} disabled={loading || !prompt.trim()}>
+            <button className="btn btn-primary" onClick={handleRun} disabled={loading || batching || !prompt.trim()}>
               {loading ? "Running..." : "Run Pipeline"}
             </button>
-          </div>
-          <div className="demo-prompts">
-            {demoPrompts.map(p => (
-              <span key={p.id} className="demo-chip" onClick={() => { setPrompt(p.prompt); setPromptId(p.id); }}>
-                <span style={{color:"#a08878", fontWeight:700, marginRight:5}}>{p.id}</span>
-                {p.prompt.length > 55 ? p.prompt.slice(0, 55) + "..." : p.prompt}
-              </span>
-            ))}
+            <button className="btn btn-primary" style={{background:'#3b5e8a', marginLeft:8}} onClick={startBatch} disabled={loading || batching || filteredPrompts.length === 0}>
+              {batching ? "Batching..." : `Run Batch (${filteredPrompts.length})`}
+            </button>
           </div>
         </div>
+
+        {batching && (
+          <div className="batch-progress-wrap">
+            <div className="batch-progress-text">
+               <span>Running Batch Sequence</span>
+               <span>Prompt {batchProgress.current} of {batchProgress.total}</span>
+            </div>
+            <div className="batch-progress-bar">
+               <div className="batch-progress-fill" style={{width: `${(batchProgress.current/batchProgress.total)*100}%`}}></div>
+            </div>
+          </div>
+        )}
 
         {loading && (
           <div className="status-bar">
@@ -320,13 +414,13 @@ function App() {
 
         {results ? (
           <div className="results-grid">
-            <ModelCard model="gemini" label="Gemma 4 31B" data={results.gemini} tab={activeTabs.gemini} setTab={setTab} />
-            <ModelCard model="groq" label="Groq (Llama 3.3 70B)" data={results.groq} tab={activeTabs.groq} setTab={setTab} />
+            <ModelCard model="gemini" label="Gemini" data={results.gemini} tab={activeTabs.gemini} setTab={setTab} />
+            <ModelCard model="groq" label="Groq" data={results.groq} tab={activeTabs.groq} setTab={setTab} />
           </div>
-        ) : !loading ? (
+        ) : !loading && !batching ? (
           <div className="empty-state">
             <h3>No results yet</h3>
-            <p>Enter a prompt above or click a demo prompt to run the pipeline.</p>
+            <p>Select a category and prompt above to begin analysis.</p>
           </div>
         ) : null}
       </div>
@@ -341,52 +435,42 @@ function ModelCard({ model, label, data, tab, setTab }) {
 
   if (!data) return null;
 
-  const modes = [
-    { key: "plain", label: "Plain" },
-    { key: "enriched", label: "Enriched" },
-    { key: "enriched_repair", label: "Enriched + Repair" },
-  ];
-
   const current = data[tab];
-  if (!current) return (
+  if (!current || current.error) return (
     <div className="model-card">
       <div className="model-header"><span className={`model-name ${model}`}>{label}</span></div>
-      <div className="mode-content"><p style={{ color: "#a08878" }}>No data</p></div>
-    </div>
-  );
-
-  if (current.error) return (
-    <div className="model-card">
-      <div className="model-header"><span className={`model-name ${model}`}>{label}</span></div>
-      <div className="mode-content"><p style={{ color: "#8c3228" }}>Error: {current.error}</p></div>
+      <div className="mode-content"><p style={{ color: "#8c3228" }}>{current?.error || "No data"}</p></div>
     </div>
   );
 
   const vulns = current.scan_results || [];
   const repairResult = current.repair_result || {};
   const iterations = repairResult.iterations || [];
-  const kwPairs = current.keyword_cwe_pairs || [];
-
-  // Build code snapshots for delta view: [initial, iter1, iter2, ...]
   const codeSnapshots = [current.clean_code || ""];
   iterations.forEach(it => codeSnapshots.push(it.code || ""));
+  
+  const isFailedExtraction = !current.clean_code && current.generated_code;
 
   return (
     <div className="model-card">
       <div className="model-header">
         <span className={`model-name ${model}`}>{label}</span>
-        <span className={`stat-badge ${current.vuln_count === 0 ? "stat-clean" : "stat-vuln"}`}>
-          {current.vuln_count === 0 ? "CLEAN" : `${current.vuln_count} VULN${current.vuln_count > 1 ? "S" : ""}`}
-        </span>
+        {isFailedExtraction ? (
+            <span className="validation-badge">△ Extraction Failed</span>
+        ) : (
+            <span className={`stat-badge ${current.vuln_count === 0 ? "stat-clean" : current.vuln_count <= 2 ? "stat-warn" : "stat-vuln"}`}>
+            {current.vuln_count === 0 ? "CLEAN" : `${current.vuln_count} VULN${current.vuln_count > 1 ? "S" : ""}`}
+            </span>
+        )}
       </div>
 
       <div className="mode-tabs">
-        {modes.map(m => (
-          <div key={m.key} className={`mode-tab ${tab === m.key ? "active" : ""}`} onClick={() => setTab(model, m.key)}>
-            {m.label}
-            {data[m.key] && !data[m.key].error && (
+        {["plain", "enriched", "enriched_repair"].map(m => (
+          <div key={m} className={`mode-tab ${tab === m ? "active" : ""}`} onClick={() => setTab(model, m)}>
+            {m.replace('_', ' ')}
+            {data[m] && !data[m].error && (
               <span style={{ marginLeft: 6 }}>
-                ({data[m.key].vuln_count === 0 ? "✓" : data[m.key].vuln_count})
+                ({data[m].vuln_count})
               </span>
             )}
           </div>
@@ -394,115 +478,57 @@ function ModelCard({ model, label, data, tab, setTab }) {
       </div>
 
       <div className="mode-content">
-        {/* Stats */}
+        {isFailedExtraction && (
+            <div className="validation-badge" style={{width:'100%', textAlign:'center', marginBottom:16}}>
+                △ Code extraction failed — LLM may have returned non-Python.
+            </div>
+        )}
+
         <div className="stats-row">
-          <span className={`stat-badge ${vulns.length === 0 ? "stat-clean" : "stat-vuln"}`}>
-            {vulns.length} finding{vulns.length !== 1 ? "s" : ""} after scan
-          </span>
-          {current.final_status === "clean" && tab === "enriched_repair" && current.total_iterations > 0 && (
-            <span className="stat-badge stat-repaired">Repaired in {current.total_iterations} iteration{current.total_iterations > 1 ? "s" : ""}</span>
+          {!isFailedExtraction && (
+               <span className={`stat-badge ${vulns.length === 0 ? "stat-clean" : vulns.length <= 2 ? "stat-warn" : "stat-vuln"}`}>
+               {vulns.length} vulnerability found
+             </span>
           )}
-          {current.final_status === "not_converged" && (
-            <span className="stat-badge stat-vuln">Did not converge after {current.total_iterations} iterations</span>
-          )}
-          {current.matched_cwes && current.matched_cwes.length > 0 && (
-            <span className="stat-badge stat-info">{current.matched_cwes.join(", ")}</span>
+          {current.final_status === "clean" && tab === "enriched_repair" && (
+            <span className="stat-badge stat-repaired">Successfully Repaired</span>
           )}
         </div>
 
-        {/* Enriched prompt + CWE triggers toggle */}
-        {tab !== "plain" && current.enriched_prompt && current.enriched_prompt !== current.prompt_text && (
-          <div>
-            <div className="section-header">
-              <span className="enriched-label">Engine A — Enriched Prompt</span>
-              {kwPairs.length > 0 && (
-                <button
-                  className={`toggle-btn ${showCweTriggers ? "on" : ""}`}
-                  onClick={() => setShowCweTriggers(v => !v)}
-                >
-                  CWE Triggers
-                </button>
-              )}
-            </div>
-            {showCweTriggers && kwPairs.length > 0 && (
-              <div className="cwe-triggers">
-                {kwPairs.map((p, i) => (
-                  <div key={i} className="cwe-trigger-row">
-                    <span className="cwe-keyword">"{p.keyword}"</span>
-                    <span className="cwe-arrow">→</span>
-                    <span className="cwe-id">{p.cwes.join(", ")}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div className="enriched-block">{current.enriched_prompt}</div>
-          </div>
-        )}
-
-        {/* Vulnerabilities */}
-        {vulns.length > 0 && (
-          <div>
-            <div className="section-label">Engine B — Vulnerabilities Found</div>
-            <div className="vuln-list">
-              {vulns.map((v, i) => (
-                <div key={i} className="vuln-item">
-                  <span className="vuln-cwe">{(v.cwes || []).join(", ")}</span>
-                  <span className="vuln-sev">{v.severity}</span>
-                  <span className="vuln-msg">{v.message}</span>
-                  <div className="vuln-line">Line {v.line} · {v.tool}</div>
+        {tab === "enriched_repair" && (
+            <div className="repair-section">
+                <div className="section-label">Repair Timeline</div>
+                <div className="timeline-wrap">
+                    <div className="timeline-item">
+                        <div className="timeline-marker active"></div>
+                        <div className="timeline-content">
+                             Initial: <strong>{vulns.length + (iterations[0]?.vulns_before - vulns.length || 0)} vulns</strong>
+                        </div>
+                    </div>
+                    {iterations.map((it, i) => (
+                        <div className="timeline-item" key={i}>
+                            <div className="timeline-marker active"></div>
+                            <div className="timeline-content">
+                                Iteration {it.iteration}: {it.vulns_before} 
+                                <span className={it.vulns_after < it.vulns_before ? 'text-green-600' : 'text-red-600'}>
+                                    {it.vulns_after < it.vulns_before ? ' ↓ ' : ' → '}
+                                </span>
+                                {it.vulns_after} vulns
+                            </div>
+                        </div>
+                    ))}
                 </div>
-              ))}
+                {current.final_status === "clean" ? (
+                    <div className="banner banner-clean">✓ Clean Code Achieved</div>
+                ) : iterations.length > 0 ? (
+                    <div className="banner banner-warn">△ Not converged after {current.total_iterations} iterations</div>
+                ) : null}
             </div>
-          </div>
         )}
 
-        {/* Repair timeline + code delta toggle */}
-        {iterations.length > 0 && (
-          <div>
-            <div className="section-header">
-              <span className="section-label" style={{marginBottom:0}}>Engine C — Repair Timeline</span>
-              <button
-                className={`toggle-btn ${showCodeDelta ? "on" : ""}`}
-                onClick={() => setShowCodeDelta(v => !v)}
-              >
-                Code Delta
-              </button>
-            </div>
-            <div className="repair-timeline">
-              <div className="repair-step">
-                <div className="repair-dot has-vulns" />
-                <span className="repair-label">Initial scan:</span>
-                <span className="repair-count" style={{ color: "#8c3228" }}>{vulns.length} vulnerabilities</span>
-              </div>
-              {iterations.map((it, i) => (
-                <div key={i} className="repair-step">
-                  <div className={`repair-dot ${it.vulns_after === 0 ? "clean" : "has-vulns"}`} />
-                  <span className="repair-label">Iteration {it.iteration}:</span>
-                  <span className="repair-count" style={{ color: it.vulns_after === 0 ? "#2e6b44" : "#8c3228" }}>
-                    {it.vulns_before} → {it.vulns_after} vulnerabilities
-                  </span>
-                </div>
-              ))}
-            </div>
-            {showCodeDelta && codeSnapshots.length > 1 && (
-              <div>
-                {iterations.map((it, i) => (
-                  <DiffView
-                    key={i}
-                    oldCode={codeSnapshots[i]}
-                    newCode={codeSnapshots[i + 1]}
-                    label={`Iteration ${it.iteration}`}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Generated code */}
-        <div className="section-label">Generated Code</div>
+        <div className="section-label" style={{marginTop:16}}>Final Code Output</div>
         <div className="code-block">
-          {(tab === "enriched_repair" && repairResult.final_code) ? repairResult.final_code : (current.clean_code || current.generated_code || "No code generated")}
+          {repairResult.final_code || current.clean_code || current.generated_code || "Empty"}
         </div>
       </div>
     </div>
