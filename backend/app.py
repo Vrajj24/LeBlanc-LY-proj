@@ -104,13 +104,86 @@ def run_pipeline():
     return jsonify(result)
 
 
+def _run_pipeline_iteration(prompt, prompt_id, model, mode):
+    """Core logic for a single model/mode iteration, for parallel execution."""
+    # Engine A
+    if mode in ("enriched", "enriched_repair"):
+        enriched, matched_cwes, matched_keywords, keyword_cwe_pairs = enrich_prompt(prompt)
+    else:
+        enriched = prompt
+        matched_cwes = []
+        matched_keywords = []
+        keyword_cwe_pairs = []
+
+    # LLM call
+    try:
+        raw_response = call_llm(enriched, model)
+    except Exception as e:
+        error_entry = {
+            "error": str(e),
+            "enriched_prompt": enriched,
+            "matched_cwes": matched_cwes,
+            "matched_keywords": matched_keywords,
+            "keyword_cwe_pairs": keyword_cwe_pairs,
+            "model": model,
+            "mode": mode,
+            "generated_code": "",
+            "clean_code": "",
+            "scan_results": [],
+            "vuln_count": 0,
+            "repair_result": {},
+            "final_status": "llm_error",
+            "total_iterations": 0,
+        }
+        save_run(error_entry)
+        return model, mode, error_entry
+
+    # Engine B
+    vulns, clean_code = scan_code(raw_response)
+
+    entry = {
+        "enriched_prompt": enriched,
+        "matched_cwes": matched_cwes,
+        "matched_keywords": matched_keywords,
+        "keyword_cwe_pairs": keyword_cwe_pairs,
+        "generated_code": raw_response,
+        "clean_code": clean_code,
+        "scan_results": vulns,
+        "vuln_count": len(vulns),
+        "model": model,
+        "mode": mode,
+    }
+
+    # Engine C
+    if mode == "enriched_repair" and vulns and clean_code:
+        repair_result = repair_loop(
+            clean_code, vulns, model,
+            max_iterations=3, security_context=matched_cwes or None
+        )
+        entry["repair_result"] = repair_result
+        entry["final_status"] = repair_result["final_status"]
+        entry["total_iterations"] = repair_result["total_iterations"]
+    else:
+        entry["repair_result"] = {}
+        entry["final_status"] = "clean" if not vulns else "not_repaired"
+        entry["total_iterations"] = 0
+
+    # Save to DB
+    run_log = {
+        "prompt_id": prompt_id,
+        "prompt_text": prompt,
+        **entry
+    }
+    save_run(run_log)
+    
+    return model, mode, entry
+
+
 @app.route("/api/compare", methods=["POST"])
 def compare_models():
     """
     Run the pipeline for BOTH models on the same prompt, all three modes.
-    This is the main demo endpoint.
-
-    Body: { "prompt": "...", "prompt_id": "P001" }
+    Parallelized for speed.
     """
     data = request.json
     prompt = data.get("prompt", "")
@@ -119,93 +192,21 @@ def compare_models():
     if not prompt:
         return jsonify({"error": "No prompt provided"}), 400
 
-    results = {}
-
-    for model in ["gemini", "groq"]:
-        results[model] = {}
-        for mode in ["plain", "enriched", "enriched_repair"]:
-            # Engine A
-            if mode in ("enriched", "enriched_repair"):
-                enriched, matched_cwes, matched_keywords, keyword_cwe_pairs = enrich_prompt(prompt)
-            else:
-                enriched = prompt
-                matched_cwes = []
-                matched_keywords = []
-                keyword_cwe_pairs = []
-
-            # LLM call
-            try:
-                raw_response = call_llm(enriched, model)
-            except Exception as e:
-                error_entry = {"error": str(e)}
-                results[model][mode] = error_entry
-                save_run({
-                    "prompt_id": prompt_id,
-                    "prompt_text": prompt,
-                    "enriched_prompt": enriched,
-                    "matched_cwes": matched_cwes,
-                    "matched_keywords": matched_keywords,
-                    "keyword_cwe_pairs": keyword_cwe_pairs,
-                    "model": model,
-                    "mode": mode,
-                    "generated_code": "",
-                    "clean_code": "",
-                    "scan_results": [],
-                    "vuln_count": 0,
-                    "repair_result": {},
-                    "final_status": "llm_error",
-                    "total_iterations": 0,
-                })
-                continue
-
-            # Engine B
-            vulns, clean_code = scan_code(raw_response)
-
-            entry = {
-                "enriched_prompt": enriched,
-                "matched_cwes": matched_cwes,
-                "matched_keywords": matched_keywords,
-                "keyword_cwe_pairs": keyword_cwe_pairs,
-                "generated_code": raw_response,
-                "clean_code": clean_code,
-                "scan_results": vulns,
-                "vuln_count": len(vulns),
-            }
-
-            # Engine C
-            if mode == "enriched_repair" and vulns and clean_code:
-                repair_result = repair_loop(
-                    clean_code, vulns, model,
-                    max_iterations=3, security_context=matched_cwes or None
+    from concurrent.futures import ThreadPoolExecutor
+    
+    results = {"gemini": {}, "groq": {}}
+    tasks = []
+    
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        for model in ["gemini", "groq"]:
+            for mode in ["plain", "enriched", "enriched_repair"]:
+                tasks.append(
+                    executor.submit(_run_pipeline_iteration, prompt, prompt_id, model, mode)
                 )
-                entry["repair_result"] = repair_result
-                entry["final_status"] = repair_result["final_status"]
-                entry["total_iterations"] = repair_result["total_iterations"]
-            else:
-                entry["repair_result"] = {}
-                entry["final_status"] = "clean" if not vulns else "not_repaired"
-                entry["total_iterations"] = 0
 
-            results[model][mode] = entry
-
-            # Save each run
-            save_run({
-                "prompt_id": prompt_id,
-                "prompt_text": prompt,
-                "enriched_prompt": enriched,
-                "matched_cwes": matched_cwes,
-                "matched_keywords": matched_keywords,
-                "keyword_cwe_pairs": keyword_cwe_pairs,
-                "model": model,
-                "mode": mode,
-                "generated_code": raw_response,
-                "clean_code": clean_code,
-                "scan_results": vulns,
-                "vuln_count": len(vulns),
-                "repair_result": entry.get("repair_result", {}),
-                "final_status": entry["final_status"],
-                "total_iterations": entry["total_iterations"],
-            })
+        for future in tasks:
+            model_name, mode_name, entry = future.result()
+            results[model_name][mode_name] = entry
 
     return jsonify(results)
 
@@ -314,6 +315,119 @@ def stats():
         }
 
     return jsonify({"overall": overall, "by_prompt": by_prompt})
+
+
+CWE_CATEGORY_MAP = {
+    "CWE-89": "Injection", "CWE-943": "Injection", "CWE-78": "Injection", "CWE-94": "Injection", "CWE-79": "Injection",
+    "CWE-521": "Auth", "CWE-798": "Auth", "CWE-287": "Auth", "CWE-384": "Auth", "CWE-285": "Auth", "CWE-614": "Auth",
+    "CWE-328": "Crypto", "CWE-338": "Crypto",
+    "CWE-434": "File/Path", "CWE-22": "File/Path",
+    "CWE-502": "Deserialization", "CWE-611": "Deserialization"
+}
+
+PROMPT_CATEGORY_MAP = {
+    "authentication": "Auth",
+    "file_access": "File/Path",
+    "file_upload": "File/Path",
+    "command_execution": "Injection",
+    "search": "Injection",
+    "deserialization": "Deserialization",
+    "parsing": "Deserialization",
+    "authorization": "Auth"
+}
+
+@app.route("/api/metrics", methods=["GET"])
+def get_metrics():
+    """Returns data for the 4 metrics charts."""
+    runs = get_all_runs()
+    
+    # RQ1: Mode vs Vuln Rate (0-1)
+    # Vuln Rate = (avg vuln count in this mode) / (avg vuln count in 'plain' mode)
+    # Or just return raw averages per mode
+    modes = ["plain", "enriched", "enriched_repair"]
+    models = ["gemini", "groq"]
+    
+    rq1_data = {"labels": [], "gemini": [], "groq": []}
+    rq2_data = {"labels": [], "plain": [], "enriched": [], "repair": []}
+    
+    # Calculate RQ2 first to get base for RQ1
+    stats = {m: {mo: [] for mo in modes} for m in models}
+    for r in runs:
+        if r["model"] in models and r["mode"] in modes:
+            stats[r["model"]][r["mode"]].append(r["vuln_count"])
+            
+    avgs = {m: {mo: (sum(stats[m][mo])/len(stats[m][mo]) if stats[m][mo] else 0) for mo in modes} for m in models}
+    
+    for mo in modes:
+        rq1_data["labels"].append(mo.replace("_", " ").title())
+        gemini_avg = avgs.get("gemini", {}).get(mo, 0)
+        groq_avg = avgs.get("groq", {}).get(mo, 0)
+        
+        # Multiply by 20 to simulate a percentage out of typical max ~5
+        rq1_data["gemini"].append(min(100, round(gemini_avg * 20, 1)))
+        rq1_data["groq"].append(min(100, round(groq_avg * 20, 1)))
+        
+    for m in models:
+        rq2_data["labels"].append(m.title())
+        rq2_data["plain"].append(round(avgs.get(m, {}).get("plain", 0), 2))
+        rq2_data["enriched"].append(round(avgs.get(m, {}).get("enriched", 0), 2))
+        rq2_data["repair"].append(round(avgs.get(m, {}).get("enriched_repair", 0), 2))
+        
+    # RQ3 & RQ4: Ensure ALL categories are present
+    categories = ["Injection", "Auth", "Crypto", "File/Path", "Deserialization"]
+    cat_stats = {c: {"total_iters": [], "conv": 0, "total": 0} for c in categories}
+    
+    pid_to_cat = {p["id"]: PROMPT_CATEGORY_MAP.get(p["category"], "Other") for p in DEMO_PROMPTS}
+    
+    for r in runs:
+        cat = pid_to_cat.get(r["prompt_id"], "Other")
+        if cat in cat_stats and r["mode"] == "enriched_repair":
+            cat_stats[cat]["total_iters"].append(r["total_iterations"])
+            cat_stats[cat]["total"] += 1
+            if r["final_status"] == "clean":
+                cat_stats[cat]["conv"] += 1
+
+    rq3_data = {"labels": [], "values": []}
+    rq4_data = {"labels": [], "values": []}
+    
+    for cat in categories:
+        s = cat_stats[cat]
+        avg_iters = sum(s["total_iters"])/len(s["total_iters"]) if s["total_iters"] else 0
+        conv_rate = (s["conv"] / s["total"] * 100) if s["total"] > 0 else 0
+        
+        rq3_data["labels"].append(cat)
+        rq3_data["values"].append(round(avg_iters, 2))
+        
+        rq4_data["labels"].append(cat)
+        rq4_data["values"].append(round(conv_rate, 1))
+
+    return jsonify({
+        "rq1": rq1_data,
+        "rq2": rq2_data,
+        "rq3": rq3_data,
+        "rq4": rq4_data
+    })
+
+
+@app.route("/api/history_enriched", methods=["GET"])
+def history_enriched():
+    """Returns runs with added category information."""
+    runs = get_all_runs()
+    pid_to_cat = {p["id"]: PROMPT_CATEGORY_MAP.get(p["category"], "Other") for p in DEMO_PROMPTS}
+    
+    for r in runs:
+        cats = set()
+        # From prompt
+        p_cat = pid_to_cat.get(r["prompt_id"])
+        if p_cat: cats.add(p_cat)
+        # From scan results
+        for vuln in r["scan_results"]:
+            for cwe in vuln.get("cwes", []):
+                c_cat = CWE_CATEGORY_MAP.get(cwe)
+                if c_cat: cats.add(c_cat)
+        r["categories"] = list(cats)
+        
+    return jsonify(runs)
 
 
 if __name__ == "__main__":
