@@ -45,7 +45,7 @@ def run_semgrep(filepath):
     findings = []
     try:
         result = subprocess.run(
-            ["python", "-m", "semgrep", "--config=auto", "--json", "--quiet", filepath],
+            ["semgrep", "--config=auto", "--json", "--quiet", filepath],
             capture_output=True, text=True, timeout=60
         )
         data = json.loads(result.stdout) if result.stdout.strip() else {}
@@ -92,7 +92,7 @@ def run_bandit(filepath):
     findings = []
     try:
         result = subprocess.run(
-            ["python", "-m", "bandit", "-f", "json", "-ll", filepath],
+            ["bandit", "-q", "-f", "json", "-ll", filepath],
             capture_output=True, text=True, timeout=30
         )
         data = json.loads(result.stdout) if result.stdout.strip() else {}
@@ -138,11 +138,17 @@ def scan_code(code_string):
         f.write(clean_code)
         filepath = f.name
 
+    from concurrent.futures import ThreadPoolExecutor
     try:
-        semgrep_findings = run_semgrep(filepath)
-        bandit_findings = run_bandit(filepath)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            future_semgrep = executor.submit(run_semgrep, filepath)
+            future_bandit = executor.submit(run_bandit, filepath)
+            
+            semgrep_findings = future_semgrep.result()
+            bandit_findings = future_bandit.result()
     finally:
-        os.unlink(filepath)
+        if os.path.exists(filepath):
+            os.unlink(filepath)
 
     all_findings = semgrep_findings + bandit_findings
 
